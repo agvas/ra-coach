@@ -1,0 +1,48 @@
+rules_version = '2';
+// Reglas de seguridad de RA Coach.
+// Solo el correo ricardo.aguilarv123@gmail.com tiene permisos de entrenador.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null && request.auth.token.email_verified == true; }
+    function myEmail() { return request.auth.token.email.lower(); }
+    function isCoach() { return signedIn() && myEmail() == 'ricardo.aguilarv123@gmail.com'; }
+    // El cliente es quien entra con el correo guardado en su ficha.
+    function isClient(cid) { return signedIn() && get(/databases/$(database)/documents/clients/$(cid)).data.email == myEmail(); }
+
+    // Biblioteca de ejercicios: solo el entrenador.
+    match /config/{doc} {
+      allow read, write: if isCoach();
+    }
+
+    match /clients/{cid} {
+      // El entrenador ve y edita todo; el cliente solo ve su propia ficha.
+      allow read: if isCoach() || (signedIn() && resource.data.email == myEmail());
+      allow create, delete: if isCoach();
+      // El cliente solo puede marcar mensajes leídos y avisar que entrenó (no puede cambiar su rutina).
+      allow update: if isCoach() || (signedIn() && resource.data.email == myEmail()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastMsgAt', 'lastMsgFrom', 'clientReadAt', 'lastSessionAt']));
+
+      match /sessions/{sid} {
+        allow read: if isCoach() || isClient(cid);
+        allow create: if isCoach() || (isClient(cid) && request.resource.data.by == 'client' && request.resource.data.coachSeen == false);
+        // El cliente puede corregir sus sesiones, pero no los comentarios del entrenador.
+        allow update: if isCoach() || (isClient(cid) && resource.data.by == 'client'
+          && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['feedback', 'exFeedback', 'coachSeen', 'by']));
+        allow delete: if isCoach();
+      }
+
+      match /messages/{mid} {
+        allow read: if isCoach() || isClient(cid);
+        allow create: if (isCoach() && request.resource.data.from == 'coach') || (isClient(cid) && request.resource.data.from == 'client');
+        allow update, delete: if false;
+      }
+
+      match /checkins/{kid} {
+        allow read: if isCoach() || isClient(cid);
+        allow create: if isCoach() || isClient(cid);
+        allow update, delete: if isCoach();
+      }
+    }
+  }
+}
